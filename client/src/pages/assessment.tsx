@@ -1,104 +1,133 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { ProgressBar } from "@/components/ProgressBar";
-import { QuestionCard, type Question } from "@/components/QuestionCard";
+import { QuestionCard, type Question as UIQuestion } from "@/components/QuestionCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ChevronLeft, ChevronRight, Save, Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, Save, Play, CheckCircle, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-
-// todo: remove mock functionality
-const mockQuestions: Question[] = [
-  {
-    id: "q1",
-    number: 1,
-    text: "Does your organization have a documented inventory of all hardware assets?",
-    helpText: "This includes servers, workstations, laptops, mobile devices, and network equipment.",
-    controlId: "CIS 1.1",
-    type: "single",
-    options: [
-      { id: "yes-full", label: "Yes, we maintain a complete and up-to-date inventory", score: 100 },
-      { id: "yes-partial", label: "Yes, but the inventory is not complete or regularly updated", score: 60 },
-      { id: "no-planned", label: "No, but we plan to implement this", score: 20 },
-      { id: "no", label: "No", score: 0 },
-    ],
-  },
-  {
-    id: "q2",
-    number: 2,
-    text: "How does your organization discover new devices on the network?",
-    helpText: "Automated discovery helps identify unauthorized devices.",
-    controlId: "CIS 1.4",
-    type: "single",
-    options: [
-      { id: "automated", label: "We use automated network scanning tools", score: 100 },
-      { id: "dhcp", label: "We review DHCP logs periodically", score: 60 },
-      { id: "manual", label: "Manual review only", score: 30 },
-      { id: "none", label: "We don't actively discover new devices", score: 0 },
-    ],
-  },
-  {
-    id: "q3",
-    number: 3,
-    text: "Which access control measures are implemented in your organization?",
-    helpText: "Select all that apply.",
-    controlId: "CIS 6.1",
-    type: "multiple",
-    options: [
-      { id: "mfa", label: "Multi-factor authentication (MFA)", score: 25 },
-      { id: "rbac", label: "Role-based access control (RBAC)", score: 25 },
-      { id: "least-priv", label: "Least privilege principle enforced", score: 25 },
-      { id: "review", label: "Regular access reviews", score: 25 },
-    ],
-  },
-  {
-    id: "q4",
-    number: 4,
-    text: "How frequently do you perform vulnerability scans on your systems?",
-    controlId: "CIS 7.1",
-    type: "single",
-    options: [
-      { id: "continuous", label: "Continuous / Daily", score: 100 },
-      { id: "weekly", label: "Weekly", score: 80 },
-      { id: "monthly", label: "Monthly", score: 60 },
-      { id: "quarterly", label: "Quarterly or less frequently", score: 30 },
-      { id: "never", label: "We don't perform regular vulnerability scans", score: 0 },
-    ],
-  },
-  {
-    id: "q5",
-    number: 5,
-    text: "Does your organization have a documented incident response plan?",
-    helpText: "A formal plan helps ensure consistent and effective response to security incidents.",
-    controlId: "CIS 17.1",
-    type: "single",
-    options: [
-      { id: "yes-tested", label: "Yes, and we test it regularly", score: 100 },
-      { id: "yes-not-tested", label: "Yes, but it hasn't been tested", score: 60 },
-      { id: "in-progress", label: "We're currently developing one", score: 30 },
-      { id: "no", label: "No", score: 0 },
-    ],
-  },
-];
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useLocation } from "wouter";
+import type { ControlFramework, Question, Assessment, QuestionOption } from "@shared/schema";
 
 export default function AssessmentPage() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const [currentAssessmentId, setCurrentAssessmentId] = useState<string | null>(null);
   const [isStarted, setIsStarted] = useState(false);
   const { toast } = useToast();
+  const [, navigate] = useLocation();
 
-  const currentQuestion = mockQuestions[currentIndex];
-  const selectedValues = answers[currentQuestion?.id] || [];
+  const { data: frameworks, isLoading: loadingFrameworks } = useQuery<ControlFramework[]>({
+    queryKey: ["/api/frameworks"],
+  });
+
+  const { data: questionsData, isLoading: loadingQuestions } = useQuery<Question[]>({
+    queryKey: ["/api/frameworks", frameworks?.[0]?.id, "questions"],
+    enabled: !!frameworks?.[0]?.id,
+  });
+
+  const seedMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/seed");
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/frameworks"] });
+    },
+  });
+
+  const createAssessmentMutation = useMutation({
+    mutationFn: async (frameworkId: string) => {
+      const res = await apiRequest("POST", "/api/assessments", { frameworkId });
+      return res.json();
+    },
+    onSuccess: (data: Assessment) => {
+      setCurrentAssessmentId(data.id);
+      setIsStarted(true);
+      queryClient.invalidateQueries({ queryKey: ["/api/assessments"] });
+    },
+  });
+
+  const saveResponseMutation = useMutation({
+    mutationFn: async ({ questionId, selectedOptions, score }: { questionId: string; selectedOptions: string[]; score: number }) => {
+      if (!currentAssessmentId) throw new Error("No assessment");
+      const res = await apiRequest("POST", `/api/assessments/${currentAssessmentId}/responses`, {
+        questionId,
+        selectedOptions,
+        score,
+      });
+      return res.json();
+    },
+  });
+
+  const completeAssessmentMutation = useMutation({
+    mutationFn: async () => {
+      if (!currentAssessmentId) throw new Error("No assessment");
+      const res = await apiRequest("POST", `/api/assessments/${currentAssessmentId}/complete`);
+      return res.json();
+    },
+    onSuccess: (data: Assessment) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/assessments"] });
+      toast({
+        title: "Assessment Complete!",
+        description: `Your security score is ${data.overallScore}% (${data.riskLevel} risk)`,
+      });
+      navigate("/dashboard");
+    },
+  });
+
+  useEffect(() => {
+    if (frameworks && frameworks.length === 0) {
+      seedMutation.mutate();
+    }
+  }, [frameworks]);
+
+  const questions: UIQuestion[] = (questionsData || []).map((q, idx) => ({
+    id: q.id,
+    number: idx + 1,
+    text: q.text,
+    helpText: q.helpText || undefined,
+    controlId: q.controlId || undefined,
+    type: q.type as "single" | "multiple",
+    options: (q.options as QuestionOption[]).map(opt => ({
+      id: opt.id,
+      label: opt.label,
+      score: opt.score,
+    })),
+  }));
+
+  const currentQuestion = questions[currentIndex];
+  const selectedValues = currentQuestion ? (answers[currentQuestion.id] || []) : [];
 
   const handleSelect = (values: string[]) => {
+    if (!currentQuestion) return;
     setAnswers((prev) => ({
       ...prev,
       [currentQuestion.id]: values,
     }));
   };
 
-  const handleNext = () => {
-    if (currentIndex < mockQuestions.length - 1) {
+  const calculateScore = (question: UIQuestion, selectedOptions: string[]): number => {
+    return question.options
+      .filter(opt => selectedOptions.includes(opt.id))
+      .reduce((sum, opt) => sum + (opt.score || 0), 0);
+  };
+
+  const handleNext = async () => {
+    if (currentQuestion && selectedValues.length > 0) {
+      const score = calculateScore(currentQuestion, selectedValues);
+      await saveResponseMutation.mutateAsync({
+        questionId: currentQuestion.id,
+        selectedOptions: selectedValues,
+        score,
+      });
+    }
+
+    if (currentIndex < questions.length - 1) {
       setCurrentIndex(currentIndex + 1);
+    } else {
+      completeAssessmentMutation.mutate();
     }
   };
 
@@ -108,28 +137,56 @@ export default function AssessmentPage() {
     }
   };
 
-  const handleSaveDraft = () => {
+  const handleSaveDraft = async () => {
+    if (currentQuestion && selectedValues.length > 0) {
+      const score = calculateScore(currentQuestion, selectedValues);
+      await saveResponseMutation.mutateAsync({
+        questionId: currentQuestion.id,
+        selectedOptions: selectedValues,
+        score,
+      });
+    }
     toast({
       title: "Draft Saved",
       description: "Your progress has been saved.",
     });
   };
 
+  const handleStartAssessment = () => {
+    if (frameworks && frameworks.length > 0) {
+      createAssessmentMutation.mutate(frameworks[0].id);
+    }
+  };
+
+  if (loadingFrameworks || seedMutation.isPending) {
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
   if (!isStarted) {
+    const framework = frameworks?.[0];
     return (
       <div className="flex-1 flex items-center justify-center p-6">
         <Card className="max-w-xl w-full">
           <CardHeader className="text-center">
-            <CardTitle className="text-3xl font-bold">CIS Controls Assessment</CardTitle>
+            <CardTitle className="text-3xl font-bold">
+              {framework?.name || "CIS Controls"} Assessment
+            </CardTitle>
           </CardHeader>
           <CardContent className="text-center space-y-6">
             <p className="text-muted-foreground">
-              This assessment will evaluate your organization's security posture against the 
-              CIS Controls v8 framework. Answer each question honestly for the most accurate results.
+              This assessment will evaluate your organization's security posture against the{" "}
+              {framework?.name || "CIS Controls"} {framework?.version || "v8"} framework. 
+              Answer each question honestly for the most accurate results.
             </p>
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div className="p-4 bg-muted rounded-lg">
-                <p className="font-semibold text-lg">{mockQuestions.length}</p>
+                <p className="font-semibold text-lg" data-testid="text-question-count">
+                  {loadingQuestions ? "..." : questions.length}
+                </p>
                 <p className="text-muted-foreground">Questions</p>
               </div>
               <div className="p-4 bg-muted rounded-lg">
@@ -139,10 +196,15 @@ export default function AssessmentPage() {
             </div>
             <Button
               size="lg"
-              onClick={() => setIsStarted(true)}
+              onClick={handleStartAssessment}
+              disabled={createAssessmentMutation.isPending || loadingQuestions}
               data-testid="button-start-assessment"
             >
-              <Play className="h-4 w-4 mr-2" />
+              {createAssessmentMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4 mr-2" />
+              )}
               Start Assessment
             </Button>
           </CardContent>
@@ -151,11 +213,21 @@ export default function AssessmentPage() {
     );
   }
 
+  if (loadingQuestions || !currentQuestion) {
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  const isLastQuestion = currentIndex === questions.length - 1;
+
   return (
     <div className="flex-1 flex flex-col">
       <div className="sticky top-16 z-40 bg-background border-b p-4">
         <div className="max-w-3xl mx-auto">
-          <ProgressBar current={currentIndex + 1} total={mockQuestions.length} />
+          <ProgressBar current={currentIndex + 1} total={questions.length} />
         </div>
       </div>
 
@@ -184,6 +256,7 @@ export default function AssessmentPage() {
           <Button
             variant="secondary"
             onClick={handleSaveDraft}
+            disabled={saveResponseMutation.isPending}
             data-testid="button-save-draft"
           >
             <Save className="h-4 w-4 mr-1" />
@@ -191,11 +264,22 @@ export default function AssessmentPage() {
           </Button>
           <Button
             onClick={handleNext}
-            disabled={currentIndex === mockQuestions.length - 1}
+            disabled={selectedValues.length === 0 || saveResponseMutation.isPending || completeAssessmentMutation.isPending}
             data-testid="button-next"
           >
-            Next
-            <ChevronRight className="h-4 w-4 ml-1" />
+            {completeAssessmentMutation.isPending || saveResponseMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : isLastQuestion ? (
+              <>
+                Complete
+                <CheckCircle className="h-4 w-4 ml-1" />
+              </>
+            ) : (
+              <>
+                Next
+                <ChevronRight className="h-4 w-4 ml-1" />
+              </>
+            )}
           </Button>
         </div>
       </div>
